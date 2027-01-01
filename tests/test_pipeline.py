@@ -1,9 +1,11 @@
 import json
+import types
+from pathlib import Path
 
 import redact
 import retrieve
 import review
-
+import scanner
 
 def test_redact_text_masks_secrets():
     raw = "api_key=sk-live_9876543210abcdef password=SuperSecret123"
@@ -57,4 +59,61 @@ def test_review_input_redacts_before_llm_and_handles_invalid_json(monkeypatch, t
     assert "sk-live_9876543210abcdef" not in seen_prompts[0]
     assert "[REDACTED_KEY]" in seen_prompts[0]
     assert result["severity"] == "unknown"
+    assert result["citations"] == ["owasp.md"]
+
+
+
+def test_review_input_includes_mocked_scanner_findings(monkeypatch, tmp_path):
+    docs_dir = tmp_path / "docs"
+    docs_dir.mkdir()
+    (docs_dir / "owasp.md").write_text(
+        "Use parameterized SQL queries.",
+        encoding="utf-8",
+    )
+
+    monkeypatch.setattr(scanner.shutil, "which", lambda name: f"/fake/bin/{name}")
+
+    bandit_json = json.dumps(
+        {
+            "results": [
+                {
+                    "issue_severity": "HIGH",
+                    "test_id": "B608",
+                    "filename": "app.py",
+                    "line_number": 12,
+                    "issue_text": "Possible SQL injection vector.",
+                }
+            ]
+        }
+    )
+    audit_json = json.dumps({"dependencies": []})
+
+    def fake_run(cmd, cwd, capture_output, text, timeout, check):
+        binary = Path(cmd[0]).name
+        stdout = bandit_json if binary == "bandit" else audit_json
+        return types.SimpleNamespace(returncode=1, stdout=stdout, stderr="")
+
+    monkeypatch.setattr(scanner.subprocess, "run", fake_run)
+    monkeypatch.setattr(
+        review,
+        "call_llm",
+        lambda prompt: json.dumps(
+            {
+                "summary": "SQL injection confirmed.",
+                "severity": "high",
+                "owasp_tags": ["A03:2021-Injection"],
+                "citations": [],
+                "suggested_tests": ["Test parameterized query."],
+            }
+        ),
+    )
+
+    result = review.review_input(
+        "SELECT * FROM users",
+        docs_dir=str(docs_dir),
+        scan_dir=str(tmp_path),
+    )
+
+    assert len(result["scanner_findings"]) == 1
+    assert result["scanner_findings"][0]["id"] == "B608"
     assert result["citations"] == ["owasp.md"]

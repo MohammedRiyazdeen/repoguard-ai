@@ -1,0 +1,2 @@
+query = f"SELECT * FROM users WHERE name = '{user_input}'"
+api_key = "sk-live_9876543210abcdef"

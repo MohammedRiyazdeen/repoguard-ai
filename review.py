@@ -10,7 +10,7 @@ from dotenv import load_dotenv
 
 from redact import redact_text
 from retrieve import retrieve
-
+from scanner import collect_security_findings
 
 # Load configuration from .env
 load_dotenv()
@@ -93,22 +93,27 @@ def call_llm(prompt: str) -> str:
         ) from exc
 
 
-def review_input(raw_text: str, docs_dir: str = "docs") -> dict:
+def review_input(raw_text: str, docs_dir: str = "docs",scan_dir: str = ".") -> dict:
 
     clean_text = redact_text(raw_text)
-
-    hits = retrieve(
-        clean_text,
-        docs_dir=docs_dir,
-        top_k=2
-    )
+    hits = retrieve(clean_text, docs_dir=docs_dir, top_k=2)
+    scanner_findings = collect_security_findings(scan_dir)
 
     context_block = "\n".join(
         f"[{src}] {txt}" for src, txt in hits
     ) or "No matching docs."
 
+    findings_block = (
+        "\n".join(
+            f"[{f['tool']}:{f['severity']}:{f['id']}] {f['file']}:{f['line']} - {f['message']}"
+            for f in scanner_findings
+        )
+        or "No deterministic scanner findings."
+    )
+
     prompt = (
         f"Reference docs:\n{context_block}\n\n"
+        f"Deterministic scanner findings:\n{findings_block}\n\n"
         f"Redacted diff/log to review:\n{clean_text}"
     )
 
@@ -116,10 +121,8 @@ def review_input(raw_text: str, docs_dir: str = "docs") -> dict:
 
     try:
         parsed = json.loads(raw_reply)
-
         if not isinstance(parsed, dict):
             raise ValueError("Expected a JSON object.")
-
     except (json.JSONDecodeError, ValueError):
         parsed = {
             "summary": "Model returned invalid JSON output.",
@@ -129,10 +132,8 @@ def review_input(raw_text: str, docs_dir: str = "docs") -> dict:
             "suggested_tests": [],
         }
 
-    parsed["citations"] = list(
-        dict.fromkeys(src for src, _ in hits)
-    )
-
+    parsed["citations"] = list(dict.fromkeys(src for src, _ in hits))
+    parsed["scanner_findings"] = scanner_findings
     return parsed
 
 
